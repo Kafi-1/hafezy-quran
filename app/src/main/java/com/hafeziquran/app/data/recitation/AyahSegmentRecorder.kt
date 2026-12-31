@@ -66,6 +66,7 @@ class AyahSegmentRecorder @Inject constructor() {
 
         val frame = ShortArray(FRAME_SAMPLES)
         val preRoll = PreRollRing(PRE_ROLL_FRAMES)
+        val recentRms = RecentRms(QUIET_LOOKBACK_FRAMES)
         val segment = PcmBuffer(initialCapacity = SAMPLE_RATE * 2)
         var noiseFloor = NOISE_FLOOR_INITIAL
         var inSpeech = false
@@ -118,6 +119,7 @@ class AyahSegmentRecorder @Inject constructor() {
 
                 val rms = rms(frame)
                 preRoll.push(frame)
+                recentRms.push(rms)
 
                 val speechThreshold = maxOf(ABS_SPEECH_RMS, noiseFloor * SPEECH_NOISE_FACTOR)
                 val silenceThreshold = maxOf(ABS_SILENCE_RMS, noiseFloor * SILENCE_NOISE_FACTOR)
@@ -154,14 +156,17 @@ class AyahSegmentRecorder @Inject constructor() {
                     when {
                         silenceFrames >= END_SILENCE_FRAMES -> finishSegment(dropTrailingSilence = true)
                         segment.sampleCount >= MAX_SEGMENT_SAMPLES -> {
+                            // Cut at the quietest frame in the last few seconds
+                            // instead of mid-word at the hard cap, and keep the
+                            // tail as the start of the next segment so no audio
+                            // is lost or repeated.
+                            val totalFrames = segment.sampleCount / FRAME_SAMPLES
+                            val cutFrame = recentRms.quietestFrame(totalFrames)
+                            val carry = segment.takeTailFrom(cutFrame * FRAME_SAMPLES)
                             finishSegment(dropTrailingSilence = false)
-                            // A very fast reciter can run past the hard cap; start
-                            // the next segment from the pre-roll instead of losing
-                            // the still-active speech.
-                            if (rms >= silenceThreshold && !stopRequested) {
-                                inSpeech = true
-                                preRoll.appendTo(segment)
-                            }
+                            inSpeech = true
+                            silenceFrames = 0
+                            segment.appendSamples(carry)
                         }
                     }
                 }
@@ -224,6 +229,8 @@ class AyahSegmentRecorder @Inject constructor() {
         private const val POST_ROLL_FRAMES = 12 // keep 240 ms of tail silence
         // Matches the engine's 15 s truncation limit so no captured audio is lost.
         private const val MAX_SEGMENT_SAMPLES = SAMPLE_RATE * 15
+        private const val QUIET_LOOKBACK_MS = 3_000
+        private const val QUIET_LOOKBACK_FRAMES = QUIET_LOOKBACK_MS / FRAME_MS
 
         private const val NOISE_FLOOR_INITIAL = 0.004f
         private const val NOISE_FLOOR_MIN = 0.0005f
@@ -256,6 +263,21 @@ private class PcmBuffer(initialCapacity: Int) {
         sampleCount += frame.size
     }
 
+    fun appendSamples(samples: ShortArray) {
+        if (samples.isEmpty()) return
+        ensureCapacity(sampleCount + samples.size)
+        samples.copyInto(data, sampleCount)
+        sampleCount += samples.size
+    }
+
+    /** Truncates the buffer to [sampleOffset] and returns a copy of the removed tail. */
+    fun takeTailFrom(sampleOffset: Int): ShortArray {
+        val safeOffset = sampleOffset.coerceIn(0, sampleCount)
+        val tail = data.copyOfRange(safeOffset, sampleCount)
+        sampleCount = safeOffset
+        return tail
+    }
+
     fun trimFrames(frames: Int) {
         sampleCount = maxOf(0, sampleCount - frames * AyahSegmentRecorder.FRAME_SAMPLES)
     }
@@ -271,6 +293,44 @@ private class PcmBuffer(initialCapacity: Int) {
         var next = data.size * 2
         while (next < required) next *= 2
         data = data.copyOf(next)
+    }
+}
+
+/**
+ * Rolling window of recent frame RMS values, used to pick a quiet cut point
+ * when a segment reaches the hard length cap.
+ */
+private class RecentRms(private val slots: Int) {
+    private val values = FloatArray(slots)
+    private var next = 0
+    private var count = 0
+
+    fun push(value: Float) {
+        values[next] = value
+        next = (next + 1) % slots
+        if (count < slots) count++
+    }
+
+    /**
+     * Frame offset within a segment of [segmentFrames] frames that ends at the
+     * most recently pushed frame, choosing the quietest frame among the last
+     * [slots] frames. Ties keep the earlier frame.
+     */
+    fun quietestFrame(segmentFrames: Int): Int {
+        val searched = minOf(count, segmentFrames, slots)
+        if (searched <= 0) return 0
+        val start = (next - searched + slots) % slots
+        val firstOffset = segmentFrames - searched
+        var bestOffset = firstOffset
+        var bestValue = Float.MAX_VALUE
+        for (k in 0 until searched) {
+            val value = values[(start + k) % slots]
+            if (value < bestValue) {
+                bestValue = value
+                bestOffset = firstOffset + k
+            }
+        }
+        return bestOffset
     }
 }
 

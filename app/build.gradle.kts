@@ -112,6 +112,11 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    testOptions {
+        // The checker logs via android.util.Log under BuildConfig.DEBUG.
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
@@ -179,4 +184,7 @@ dependencies {
 
     // --- On-device ASR: FastConformer Quranic-Arabic model via ONNX Runtime ---
     implementation(libs.onnxruntime.android)
+
+    // --- Unit tests ---
+    testImplementation(libs.junit)
 }

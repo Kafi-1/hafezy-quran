@@ -563,10 +563,11 @@ private fun legendRow() {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = LocalSpacing.current.md, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         LegendDot(colors.correct, "সঠিক")
+        LegendDot(colors.doubtful, "আবার দেখুন")
         LegendDot(colors.wrong, "ভুল")
         LegendDot(colors.missing, "বাদ")
         LegendDot(colors.extra, "অতিরিক্ত")
@@ -770,6 +771,7 @@ private fun ResultAyahText(ayah: PageAyah, result: AyahCheckResult) {
                 val target = when {
                     decorative || !word.covered -> normal
                     word.status == WordMatchStatus.CORRECT -> palette.correct
+                    word.status == WordMatchStatus.DOUBTFUL -> palette.doubtful
                     word.status == WordMatchStatus.WRONG -> palette.wrong
                     word.status == WordMatchStatus.MISSING -> palette.missing
                     word.status == WordMatchStatus.EXTRA -> palette.extra
@@ -805,6 +807,7 @@ private fun ayahMarker(ayah: PageAyah): String = "﴿${ayah.ayahNumber.toBanglaD
 
 private data class WordColors(
     val correct: Color,
+    val doubtful: Color,
     val wrong: Color,
     val missing: Color,
     val extra: Color,
@@ -816,6 +819,7 @@ private fun wordColors(): WordColors {
     return if (dark) {
         WordColors(
             correct = Color(0xFF81C784),
+            doubtful = Color(0xFFFFD54F),
             wrong = Color(0xFFEF9A9A),
             missing = Color(0xFFB8A0A0),
             extra = Color(0xFFFFB74D),
@@ -823,6 +827,7 @@ private fun wordColors(): WordColors {
     } else {
         WordColors(
             correct = Color(0xFF2E7D32),
+            doubtful = Color(0xFFF9A825),
             wrong = Color(0xFFD32F2F),
             missing = Color(0xFFA67C7C),
             extra = Color(0xFFEF6C00),

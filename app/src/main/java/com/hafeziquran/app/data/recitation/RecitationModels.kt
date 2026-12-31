@@ -14,8 +14,14 @@ class AyahSegment(
     val pcm: ShortArray,
 )
 
-/** Verdict for one expected Quran word after alignment with the transcript. */
-enum class WordMatchStatus { CORRECT, WRONG, MISSING, EXTRA }
+/**
+ * Verdict for one expected Quran word after alignment with the transcript.
+ *
+ * [CORRECT] is an exact normalised match, [DOUBTFUL] passed the similarity
+ * pairing threshold but is not exact (a letter or spelling off), [WRONG] did
+ * not pass at all, and [MISSING] / [EXTRA] handle unspoken / surplus words.
+ */
+enum class WordMatchStatus { CORRECT, DOUBTFUL, WRONG, MISSING, EXTRA }
 
 /**
  * A single word shown to the user.
@@ -46,6 +52,7 @@ data class AyahCheckResult(
     val correctCount: Int
         get() = words.count { it.status == WordMatchStatus.CORRECT }
 
+    /** Exact matches over every expected word; DOUBTFUL does not count as correct. */
     val accuracy: Float
         get() {
             val scored = words.count { it.status != WordMatchStatus.EXTRA }

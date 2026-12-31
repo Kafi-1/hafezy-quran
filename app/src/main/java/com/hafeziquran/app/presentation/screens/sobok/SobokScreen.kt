@@ -287,7 +287,7 @@ private fun ModelGateContent(
                 Spacer(Modifier.height(10.dp))
                 BulletLine("১. সূরা ও আয়াত নির্বাচন করুন")
                 BulletLine("২. মাইক্রোফোনে আয়াতটি তেলাওয়াত করুন")
-                BulletLine("৩. সঠিক শব্দ সবুজ, ভুল/বাদ পড়া শব্দ লাল দেখুন")
+                BulletLine("৩. সঠিক শব্দ সবুজ, মিল প্রায় ঠিক হলে হলুদ (আবার দেখুন), ভুল/বাদ পড়া শব্দ লাল দেখুন")
                 Spacer(Modifier.height(10.dp))
                 Text(
                     text = "সব প্রসেসিং আপনার ফোনেই হয় — কোনো অডিও কোথাও আপলোড হয় না।",
@@ -657,10 +657,12 @@ private fun AyahCard(
     modifier: Modifier = Modifier,
 ) {
     val correctColor = if (isSystemInDarkTheme()) Color(0xFF81C784) else Color(0xFF2E7D32)
+    val doubtfulColor = if (isSystemInDarkTheme()) Color(0xFFFFD54F) else Color(0xFFF9A825)
     val text = ayahTextAnnotated(
         ayahText = ayahText,
         result = result,
         correctColor = correctColor,
+        doubtfulColor = doubtfulColor,
     )
 
     Card(
@@ -715,7 +717,15 @@ private fun AyahCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.width(14.dp))
+                    Spacer(Modifier.width(10.dp))
+                    LegendDot(doubtfulColor)
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "আবার দেখুন",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(10.dp))
                     LegendDot(MaterialTheme.colorScheme.error)
                     Spacer(Modifier.width(5.dp))
                     Text(
@@ -743,6 +753,7 @@ private fun ayahTextAnnotated(
     ayahText: String,
     result: AlignmentResult?,
     correctColor: Color,
+    doubtfulColor: Color,
 ): AnnotatedString {
     if (result == null) {
         return buildAnnotatedString { append(ayahText) }
@@ -752,6 +763,7 @@ private fun ayahTextAnnotated(
             if (index > 0) append(' ')
             val color = when (word.status) {
                 WordStatus.CORRECT -> correctColor
+                WordStatus.DOUBTFUL -> doubtfulColor
                 WordStatus.INCORRECT -> Color(0xFFD32F2F)
                 WordStatus.NEUTRAL -> Color.Unspecified
             }

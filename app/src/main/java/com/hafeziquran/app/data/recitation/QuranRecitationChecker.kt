@@ -125,10 +125,12 @@ class QuranRecitationChecker(pageAyahs: List<PageAyah>) {
                     statusList(ref.ayahIndex)[displayIndex] = WordStatus(
                         spokenWord = spokenWord,
                         expectedWord = expectedWord,
-                        status = if (op.similarity >= MATCH_SIMILARITY) {
-                            WordMatchStatus.CORRECT
-                        } else {
-                            WordMatchStatus.WRONG
+                        status = when {
+                            ref.normalized == spoken[op.spokenIndex].second ->
+                                WordMatchStatus.CORRECT
+                            op.similarity >= MATCH_SIMILARITY ->
+                                WordMatchStatus.DOUBTFUL
+                            else -> WordMatchStatus.WRONG
                         },
                         similarityScore = op.similarity,
                     )
@@ -249,8 +251,26 @@ class QuranRecitationChecker(pageAyahs: List<PageAyah>) {
             }
         }
 
+        // Free end on the reference side: the transcript usually stops early in
+        // the window, so unspoken reference words must not be charged as
+        // deletions. Start from the row whose reference prefix aligns to the
+        // whole transcript with the lowest cost; on a tie prefer the row closest
+        // to m (the earlier row on equal distance) so the last spoken word does
+        // not pair with a later identical word and jump the cursor ahead.
+        var endRow = 0
+        var bestCost = costs[0][m]
+        for (row in 1..n) {
+            val cost = costs[row][m]
+            if (cost < bestCost - EPSILON ||
+                (abs(cost - bestCost) < EPSILON && abs(row - m) < abs(endRow - m))
+            ) {
+                bestCost = cost
+                endRow = row
+            }
+        }
+
         val ops = ArrayList<Op>(n + m)
-        var i = n
+        var i = endRow
         var j = m
         while (i > 0 || j > 0) {
             if (i > 0 && j > 0) {

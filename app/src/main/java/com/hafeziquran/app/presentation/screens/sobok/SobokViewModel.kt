@@ -142,11 +142,13 @@ class SobokViewModel @Inject constructor(
     }
 
     fun selectSurah(surahNumber: Int) {
+        if (isBusy()) return
         val surah = _state.value.surahs.firstOrNull { it.number == surahNumber } ?: return
         loadSurahAyahs(surah, 1)
     }
 
     fun selectAyah(ayahNumber: Int) {
+        if (isBusy()) return
         if (ayahTexts.isEmpty()) return
         val clamped = ayahNumber.coerceIn(1, ayahTexts.size)
         _state.update {
@@ -160,6 +162,19 @@ class SobokViewModel @Inject constructor(
             )
         }
     }
+
+    /**
+     * True while a recording session owns the selected ayah. PREPARING is
+     * included because [startRecording] captures the ayah before the model
+     * preload, so switching selection mid-preload would record the old ayah
+     * under the new label.
+     */
+    private fun isBusy(): Boolean =
+        _state.value.phase in setOf(
+            SobokPhase.PREPARING,
+            SobokPhase.RECORDING,
+            SobokPhase.PROCESSING,
+        )
 
     fun nextAyah() {
         if (_state.value.canGoNext) selectAyah(_state.value.selectedAyah + 1)
