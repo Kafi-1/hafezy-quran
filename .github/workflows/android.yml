@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -113,3 +113,19 @@ jobs:
           name: Hafezy-Quran-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      # Rolling pre-release so the newest debug APK always has a stable public
+      # download link. Only main pushes publish; other branches just build.
+      - name: Publish APK to rolling pre-release
+        if: success() && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view debug-latest >/dev/null 2>&1 || \
+            gh release create debug-latest \
+              --prerelease \
+              --title "Debug APK (latest)" \
+              --notes "Auto-updated on every push to main. Download app-debug.apk below."
+          gh release upload debug-latest \
+            app/build/outputs/apk/debug/app-debug.apk \
+            --clobber
