@@ -1,6 +1,7 @@
 package com.hafeziquran.app
 
 import android.app.Application
+import com.hafeziquran.app.data.asr.AsrDiagnostics
 import com.hafeziquran.app.data.pdf.PdfPageRenderer
 import com.hafeziquran.app.data.preferences.PrayerPreferences
 import com.hafeziquran.app.prayer.AdhanScheduler
@@ -35,6 +36,12 @@ class HafeziQuranApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        AsrDiagnostics.init(this)
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            AsrDiagnostics.recordCrash(thread, error)
+            previousHandler?.uncaughtException(thread, error)
+        }
         // Alarms can be wiped while the process is dead (reboot, force-stop), so
         // every cold start re-arms them. Cache-first, so this is cheap.
         appScope.launch {

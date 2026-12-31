@@ -5,6 +5,9 @@ import androidx.lifecycle.viewModelScope
 import com.hafeziquran.app.core.util.AlignmentResult
 import com.hafeziquran.app.core.util.Resource
 import com.hafeziquran.app.core.util.alignAyah
+import com.hafeziquran.app.data.asr.AsrDiagnostics
+import com.hafeziquran.app.data.asr.AsrFailureException
+import com.hafeziquran.app.data.asr.AsrFailureKind
 import com.hafeziquran.app.data.asr.AsrFailures
 import com.hafeziquran.app.data.asr.FastConformerEngine
 import com.hafeziquran.app.data.audio.QuranRecorder
@@ -250,6 +253,15 @@ class SobokViewModel @Inject constructor(
 
                 // Load (or reuse) the ONNX session before opening the mic: a
                 // failed native load must surface as a message, not a crash.
+                val crashHint = AsrDiagnostics.takeCrashHint()
+                if (crashHint != null) {
+                    fail(
+                        AsrFailures.userMessage(
+                            AsrFailureException(AsrFailureKind.PREVIOUS_CRASH, crashHint),
+                        ),
+                    )
+                    return@launch
+                }
                 val preload = engine.preload(files.modelPath, files.vocabPath)
                 if (preload.isFailure) {
                     fail(AsrFailures.userMessage(preload.exceptionOrNull()))

@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hafeziquran.app.core.util.Resource
 import com.hafeziquran.app.core.util.toBanglaDigits
+import com.hafeziquran.app.data.asr.AsrDiagnostics
 import com.hafeziquran.app.data.pdf.PdfPageRenderer
 import com.hafeziquran.app.data.preferences.ReadingMode
 import com.hafeziquran.app.data.preferences.UserPreferences
@@ -82,6 +83,7 @@ class ReaderViewModel @Inject constructor(
     private var savedPage: Int = -1
 
     init {
+        AsrDiagnostics.event("READER_OPEN requested=$requestedPage")
         observePreferences()
         observeBookmarkState()
         loadDocument()

@@ -59,6 +59,7 @@ class AsrFailureTest {
             AsrFailureKind.MEMORY,
             AsrFailureKind.AUDIO_TOO_SHORT,
             AsrFailureKind.INFERENCE,
+            AsrFailureKind.PREVIOUS_CRASH,
             AsrFailureKind.UNKNOWN,
         ).map { kind ->
             AsrFailures.userMessage(AsrFailureException(kind, "x"))
@@ -66,5 +67,14 @@ class AsrFailureTest {
         for (message in other) {
             assertFalse("unexpected download hint in: $message", message.contains("ডাউনলোড"))
         }
+    }
+
+    @Test
+    fun previousCrashMessageCarriesTheStage() {
+        val message = AsrFailures.userMessage(
+            AsrFailureException(AsrFailureKind.PREVIOUS_CRASH, "STAGE:LOAD_CREATE"),
+        )
+        assertTrue(message.contains("STAGE:LOAD_CREATE"))
+        assertTrue(message.contains("মেমরি") || message.contains("অন্য অ্যাপ"))
     }
 }

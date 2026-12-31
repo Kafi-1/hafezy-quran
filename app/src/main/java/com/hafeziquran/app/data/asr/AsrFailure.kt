@@ -6,6 +6,7 @@ enum class AsrFailureKind {
     AUDIO_TOO_SHORT,
     MODEL_LOAD,
     INFERENCE,
+    PREVIOUS_CRASH,
     UNKNOWN,
 }
 
@@ -64,6 +65,12 @@ object AsrFailures {
 
         AsrFailureKind.INFERENCE ->
             "তেলাওয়াত প্রসেস করা যায়নি। আবার চেষ্টা করুন।"
+
+        AsrFailureKind.PREVIOUS_CRASH -> {
+            val stage = error?.message?.takeIf { it.isNotBlank() } ?: "unknown"
+            "আগের বার ভয়েস মডেল চালানোর সময় অ্যাপ বন্ধ হয়ে গিয়েছিল (ধাপ: $stage)। " +
+                "অন্য অ্যাপ বন্ধ করে আবার চেষ্টা করুন।"
+        }
 
         AsrFailureKind.UNKNOWN ->
             "প্রসেস করা যায়নি। আবার চেষ্টা করুন।"

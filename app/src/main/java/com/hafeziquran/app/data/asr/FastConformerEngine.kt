@@ -75,6 +75,9 @@ class FastConformerEngine @Inject constructor(
                 throw cancellation
             } catch (throwable: Throwable) {
                 Log.e(TAG, "model preload failed", throwable)
+                AsrDiagnostics.event(
+                    "PRELOAD_FAILED ${throwable.javaClass.simpleName}: ${throwable.message}",
+                )
                 Result.failure(throwable)
             }
         }
@@ -98,20 +101,46 @@ class FastConformerEngine @Inject constructor(
                 val usable = limitAudio(samples)
                 ensureLoaded(modelPath, vocabPath)
                 ensureMemoryForInference()
-                val chunks = AsrChunker.split(usable, currentChunkSamples())
+                val chunkLimit = currentChunkSamples()
+                val chunks = AsrChunker.split(usable, chunkLimit)
+                AsrDiagnostics.stageStart(
+                    "INFERENCE",
+                    "samples=${usable.size} chunks=${chunks.size} chunkLimit=$chunkLimit",
+                )
                 val transcript = StringBuilder()
-                for (chunk in chunks) {
-                    val text = runInferenceSafely(chunk)
-                    if (text.isNotBlank()) {
-                        if (transcript.isNotEmpty()) transcript.append(' ')
-                        transcript.append(text.trim())
+                try {
+                    for ((index, chunk) in chunks.withIndex()) {
+                        AsrDiagnostics.stageStart(
+                            "CHUNK",
+                            "i=$index n=${chunks.size} samples=${chunk.size}",
+                        )
+                        val startedAt = SystemClock.elapsedRealtime()
+                        val text = runInferenceSafely(chunk)
+                        AsrDiagnostics.stageEnd(
+                            "CHUNK",
+                            "i=$index ms=${SystemClock.elapsedRealtime() - startedAt}",
+                        )
+                        if (text.isNotBlank()) {
+                            if (transcript.isNotEmpty()) transcript.append(' ')
+                            transcript.append(text.trim())
+                        }
                     }
+                    AsrDiagnostics.stageEnd("INFERENCE", "done")
+                } catch (throwable: Throwable) {
+                    AsrDiagnostics.stageEnd(
+                        "INFERENCE",
+                        "failed=${throwable.javaClass.simpleName}",
+                    )
+                    throw throwable
                 }
                 Result.success(transcript.toString().trim())
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (throwable: Throwable) {
                 Log.e(TAG, "transcription failed", throwable)
+                AsrDiagnostics.event(
+                    "TRANSCRIBE_FAILED ${throwable.javaClass.simpleName}: ${throwable.message}",
+                )
                 Result.failure(throwable)
             }
         }
@@ -177,6 +206,14 @@ class FastConformerEngine @Inject constructor(
                 setMemoryPatternOptimization(false)
             }
         }
+        runCatching { System.gc() }
+        AsrDiagnostics.stageStart(
+            "LOAD_CREATE",
+            "model=$modelBytes avail=${memory?.availMem ?: -1} " +
+                "total=${memory?.totalMem ?: -1} lowFlag=${memory?.lowMemory} " +
+                "lowMode=$lowMemory threads=$threads",
+        )
+        val createStartedAt = SystemClock.elapsedRealtime()
         val ortSession = try {
             try {
                 env.createSession(modelPath, options)
@@ -193,9 +230,19 @@ class FastConformerEngine @Inject constructor(
                     throwable,
                 )
             }
+        } catch (throwable: Throwable) {
+            AsrDiagnostics.stageEnd(
+                "LOAD_CREATE",
+                "failed=${throwable.javaClass.simpleName}",
+            )
+            throw throwable
         } finally {
             options.close()
         }
+        AsrDiagnostics.stageEnd(
+            "LOAD_CREATE",
+            "ms=${SystemClock.elapsedRealtime() - createStartedAt}",
+        )
 
         val inputs = ortSession.inputNames.toList()
         audioInput = inputs.firstOrNull { it.equals("audio_signal", true) }

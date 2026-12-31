@@ -17,6 +17,7 @@ import com.hafeziquran.app.data.recitation.QuranRecitationChecker
 import com.hafeziquran.app.data.recitation.RecitationMetrics
 import com.hafeziquran.app.data.recitation.SobokAsrWorker
 import com.hafeziquran.app.data.recitation.WordMatchStatus
+import com.hafeziquran.app.data.asr.AsrDiagnostics
 import com.hafeziquran.app.data.asr.AsrFailureException
 import com.hafeziquran.app.data.asr.AsrFailureKind
 import com.hafeziquran.app.data.asr.AsrFailures
@@ -564,6 +565,13 @@ class RecitationViewModel @Inject constructor(
             ?: return Result.failure(
                 AsrFailureException(AsrFailureKind.MODEL_MISSING, "Model files are missing"),
             )
+        val crashHint = AsrDiagnostics.takeCrashHint()
+        if (crashHint != null) {
+            _state.update { it.copy(modelReady = false) }
+            return Result.failure(
+                AsrFailureException(AsrFailureKind.PREVIOUS_CRASH, crashHint),
+            )
+        }
         val loaded = engine.preload(files.modelPath, files.vocabPath)
         if (loaded.isFailure) {
             if (BuildConfig.DEBUG) {
