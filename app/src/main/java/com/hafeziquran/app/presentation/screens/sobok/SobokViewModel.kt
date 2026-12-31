@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.hafeziquran.app.core.util.AlignmentResult
 import com.hafeziquran.app.core.util.Resource
 import com.hafeziquran.app.core.util.alignAyah
+import com.hafeziquran.app.data.asr.AsrFailures
 import com.hafeziquran.app.data.asr.FastConformerEngine
 import com.hafeziquran.app.data.audio.QuranRecorder
 import com.hafeziquran.app.data.audio.toAsrSamples
@@ -249,11 +250,9 @@ class SobokViewModel @Inject constructor(
 
                 // Load (or reuse) the ONNX session before opening the mic: a
                 // failed native load must surface as a message, not a crash.
-                if (engine.preload(files.modelPath, files.vocabPath).isFailure) {
-                    fail(
-                        "ভয়েস মডেল লোড করা যায়নি। ফোনে পর্যাপ্ত মেমরি আছে কিনা দেখে " +
-                            "আবার চেষ্টা করুন, অথবা মডেলটি পুনরায় ডাউনলোড করুন।",
-                    )
+                val preload = engine.preload(files.modelPath, files.vocabPath)
+                if (preload.isFailure) {
+                    fail(AsrFailures.userMessage(preload.exceptionOrNull()))
                     return@launch
                 }
 
@@ -297,8 +296,8 @@ class SobokViewModel @Inject constructor(
                             }
                         }
                     },
-                    onFailure = {
-                        fail("প্রসেস করা যায়নি। মডেলটি আবার ডাউনলোড করে চেষ্টা করুন।")
+                    onFailure = { error ->
+                        fail(AsrFailures.userMessage(error))
                     },
                 )
             } catch (cancellation: CancellationException) {

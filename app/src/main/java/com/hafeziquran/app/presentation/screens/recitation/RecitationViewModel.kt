@@ -17,6 +17,9 @@ import com.hafeziquran.app.data.recitation.QuranRecitationChecker
 import com.hafeziquran.app.data.recitation.RecitationMetrics
 import com.hafeziquran.app.data.recitation.SobokAsrWorker
 import com.hafeziquran.app.data.recitation.WordMatchStatus
+import com.hafeziquran.app.data.asr.AsrFailureException
+import com.hafeziquran.app.data.asr.AsrFailureKind
+import com.hafeziquran.app.data.asr.AsrFailures
 import com.hafeziquran.app.data.asr.FastConformerEngine
 import com.hafeziquran.app.data.repository.QuranIndexRepository
 import com.hafeziquran.app.data.repository.QuranPageRepository
@@ -181,16 +184,16 @@ class RecitationViewModel @Inject constructor(
                 throw cancellation
             } catch (throwable: Throwable) {
                 Log.w(TAG, "Model preparation failed", throwable)
-                false
+                Result.failure(throwable)
             }
             // The user may have pressed stop while the graph was loading.
             ensureActive()
-            if (!loaded) {
+            if (loaded.isFailure) {
                 _state.update {
                     it.copy(
                         modelPreparing = false,
                         modelReady = false,
-                        errorMessage = MODEL_PREPARE_ERROR,
+                        errorMessage = AsrFailures.userMessage(loaded.exceptionOrNull()),
                     )
                 }
                 return@launch
@@ -551,23 +554,26 @@ class RecitationViewModel @Inject constructor(
         }
     }
 
-    private suspend fun loadModelIfNeeded(): Boolean {
+    private suspend fun loadModelIfNeeded(): Result<Unit> {
         if (engine.isReady) {
             if (!_state.value.modelReady) _state.update { it.copy(modelReady = true) }
-            return true
+            return Result.success(Unit)
         }
         // Resolving the file paths stats them; keep that off the main thread.
-        val files = withContext(Dispatchers.IO) { modelRepository.files() } ?: return false
+        val files = withContext(Dispatchers.IO) { modelRepository.files() }
+            ?: return Result.failure(
+                AsrFailureException(AsrFailureKind.MODEL_MISSING, "Model files are missing"),
+            )
         val loaded = engine.preload(files.modelPath, files.vocabPath)
         if (loaded.isFailure) {
             if (BuildConfig.DEBUG) {
                 Log.w(TAG, "Model preload failed", loaded.exceptionOrNull())
             }
             _state.update { it.copy(modelReady = false) }
-            return false
+            return loaded
         }
         _state.update { it.copy(modelReady = true) }
-        return true
+        return Result.success(Unit)
     }
 
     private fun preloadModelIfNeeded() {
@@ -583,11 +589,14 @@ class RecitationViewModel @Inject constructor(
                 throw cancellation
             } catch (throwable: Throwable) {
                 Log.w(TAG, "Model preload failed", throwable)
-                false
+                Result.failure(throwable)
             }
-            if (!loaded) {
+            if (loaded.isFailure) {
                 _state.update {
-                    it.copy(modelReady = false, errorMessage = MODEL_PREPARE_ERROR)
+                    it.copy(
+                        modelReady = false,
+                        errorMessage = AsrFailures.userMessage(loaded.exceptionOrNull()),
+                    )
                 }
             }
         }
@@ -744,7 +753,11 @@ class RecitationViewModel @Inject constructor(
                 processingSegmentIds = current.processingSegmentIds - segment.id,
                 queuedSegmentIds = current.queuedSegmentIds - segment.id,
                 currentAyahIndex = actualNext,
-                errorMessage = null,
+                errorMessage = if (AsrFailures.kindOf(error) == AsrFailureKind.MEMORY) {
+                    AsrFailures.userMessage(error)
+                } else {
+                    null
+                },
                 metrics = current.metrics.copy(
                     failedCount = current.metrics.failedCount + 1,
                 ),
@@ -813,7 +826,6 @@ class RecitationViewModel @Inject constructor(
 
         private const val TAG = "LIVE_SOBOK_VM"
         private const val MODEL_PREPARE_ERROR =
-            "ভয়েস মডেল প্রস্তুত করা যায়নি। ফোনে পর্যাপ্ত মেমরি আছে কিনা দেখে " +
-                "মডেলটি আবার ডাউনলোড করে চেষ্টা করুন।"
+            "ভয়েস মডেল প্রস্তুত করা যায়নি। আবার চেষ্টা করুন।"
     }
 }

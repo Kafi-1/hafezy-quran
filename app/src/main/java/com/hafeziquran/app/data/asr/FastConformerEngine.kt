@@ -29,8 +29,9 @@ import javax.inject.Singleton
  *
  * Native ONNX failures cannot be caught in Kotlin, so the engine refuses to enter
  * the native loader when the file looks corrupt or the device is short on memory
- * ([AsrModelValidator], [requireMemoryFor]). Everything after that is wrapped in
- * `Result` so callers always get a Bangla-able failure instead of a process kill.
+ * ([AsrModelValidator], [AsrMemoryBudget]). Everything after that is wrapped in
+ * `Result` with an [AsrFailureKind] so callers can show an accurate message
+ * instead of a process kill or a pointless re-download.
  */
 @Singleton
 class FastConformerEngine @Inject constructor(
@@ -48,6 +49,7 @@ class FastConformerEngine @Inject constructor(
     private var decoder: CtcDecoder? = null
 
     private var loadedKey: String? = null
+    private var loadedModelBytes: Long = 0L
     private var audioInput = DEFAULT_AUDIO_INPUT
     private var lengthInput = DEFAULT_LENGTH_INPUT
 
@@ -78,9 +80,10 @@ class FastConformerEngine @Inject constructor(
         }
 
     /**
-     * Transcribes one segment. Audio longer than [MAX_AUDIO_SECONDS] is truncated
-     * before inference: the graph has no length limit of its own, and a runaway
-     * segment would multiply the attention buffers until the process is killed.
+     * Transcribes one segment. Audio longer than [MAX_AUDIO_SECONDS] is truncated.
+     * Anything that does not fit the current memory budget is split into shorter
+     * chunks at quiet points ([AsrChunker]) instead of being truncated or
+     * overflowing the 32-bit process.
      */
     suspend fun transcribe(
         modelPath: String,
@@ -89,10 +92,22 @@ class FastConformerEngine @Inject constructor(
     ): Result<String> = withContext(Dispatchers.Default) {
         mutex.withLock {
             try {
-                if (samples.isEmpty()) throw IllegalArgumentException("Empty audio")
+                if (samples.isEmpty()) {
+                    throw AsrFailureException(AsrFailureKind.AUDIO_TOO_SHORT, "Empty audio")
+                }
                 val usable = limitAudio(samples)
                 ensureLoaded(modelPath, vocabPath)
-                Result.success(runInference(usable))
+                ensureMemoryForInference()
+                val chunks = AsrChunker.split(usable, currentChunkSamples())
+                val transcript = StringBuilder()
+                for (chunk in chunks) {
+                    val text = runInferenceSafely(chunk)
+                    if (text.isNotBlank()) {
+                        if (transcript.isNotEmpty()) transcript.append(' ')
+                        transcript.append(text.trim())
+                    }
+                }
+                Result.success(transcript.toString().trim())
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (throwable: Throwable) {
@@ -115,31 +130,68 @@ class FastConformerEngine @Inject constructor(
 
         val modelFile = File(modelPath)
         val vocabFile = File(vocabPath)
-        check(AsrModelValidator.isValidModel(modelFile, 1L)) {
-            "Model file is missing or corrupt"
+        if (!AsrModelValidator.isValidModel(modelFile, 1L)) {
+            throw AsrFailureException(
+                AsrFailureKind.MODEL_MISSING,
+                "Model file is missing or corrupt",
+            )
         }
-        check(AsrModelValidator.isValidVocab(vocabFile, 1L)) {
-            "Vocabulary file is missing or corrupt"
+        if (!AsrModelValidator.isValidVocab(vocabFile, 1L)) {
+            throw AsrFailureException(
+                AsrFailureKind.MODEL_MISSING,
+                "Vocabulary file is missing or corrupt",
+            )
         }
-        requireMemoryFor(modelFile)
+        val modelBytes = modelFile.length()
+        val memory = memorySnapshot()
+        if (memory != null && !AsrMemoryBudget.canLoad(memory.availMem, modelBytes)) {
+            throw AsrFailureException(
+                AsrFailureKind.MEMORY,
+                "Insufficient memory to load the model: need " +
+                    "~${AsrMemoryBudget.loadBudgetBytes(modelBytes) / MIB}MB, " +
+                    "available ${memory.availMem / MIB}MB",
+            )
+        }
+        val lowMemory = memory?.let {
+            AsrMemoryBudget.isLowMemory(it.availMem, modelBytes, it.totalMem, it.lowMemory)
+        } ?: false
 
         val startedAt = SystemClock.elapsedRealtime()
         val env = environment ?: OrtEnvironment.getEnvironment().also { environment = it }
         val vocab = FastConformerVocab.load(vocabFile)
+        val threads = if (lowMemory) {
+            MIN_THREADS
+        } else {
+            Runtime.getRuntime().availableProcessors().coerceIn(MIN_THREADS, MAX_THREADS)
+        }
         val options = OrtSession.SessionOptions().apply {
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            setIntraOpNumThreads(
-                Runtime.getRuntime().availableProcessors().coerceIn(MIN_THREADS, MAX_THREADS),
-            )
+            setIntraOpNumThreads(threads)
             setInterOpNumThreads(1)
+            if (lowMemory) {
+                // The CPU arena and memory patterns keep large preallocated
+                // buffers alive for the whole session; on a 1.8 GB phone that
+                // alone can starve inference. Only enable them when memory is
+                // plentiful.
+                setCPUArenaAllocator(false)
+                setMemoryPatternOptimization(false)
+            }
         }
         val ortSession = try {
             try {
                 env.createSession(modelPath, options)
             } catch (oom: OutOfMemoryError) {
-                throw IllegalStateException("Not enough memory to load the model", oom)
+                throw AsrFailureException(
+                    AsrFailureKind.MEMORY,
+                    "Not enough memory to load the model",
+                    oom,
+                )
             } catch (throwable: Throwable) {
-                throw IllegalStateException("ONNX Runtime could not load the model", throwable)
+                throw AsrFailureException(
+                    AsrFailureKind.MODEL_LOAD,
+                    "ONNX Runtime could not load the model",
+                    throwable,
+                )
             }
         } finally {
             options.close()
@@ -154,10 +206,23 @@ class FastConformerEngine @Inject constructor(
         session = ortSession
         decoder = CtcDecoder(vocab)
         loadedKey = key
+        loadedModelBytes = modelBytes
         lastLoadTimeMs = SystemClock.elapsedRealtime() - startedAt
         if (BuildConfig.DEBUG) {
-            Log.d(TAG, "model loaded in ${lastLoadTimeMs}ms (inputs=$inputs): $modelPath")
+            Log.d(
+                TAG,
+                "model loaded in ${lastLoadTimeMs}ms " +
+                    "(inputs=$inputs, lowMemory=$lowMemory, threads=$threads): $modelPath",
+            )
         }
+    }
+
+    private fun runInferenceSafely(samples: FloatArray): String = try {
+        runInference(samples)
+    } catch (oom: OutOfMemoryError) {
+        throw AsrFailureException(AsrFailureKind.MEMORY, "Inference ran out of memory", oom)
+    } catch (throwable: Throwable) {
+        throw AsrFailureException(AsrFailureKind.INFERENCE, "Inference failed", throwable)
     }
 
     private fun runInference(samples: FloatArray): String {
@@ -189,7 +254,10 @@ class FastConformerEngine @Inject constructor(
 
     private fun limitAudio(samples: FloatArray): FloatArray {
         if (samples.size < MIN_AUDIO_SAMPLES) {
-            throw IllegalArgumentException("Audio is too short: ${samples.size} samples")
+            throw AsrFailureException(
+                AsrFailureKind.AUDIO_TOO_SHORT,
+                "Audio is too short: ${samples.size} samples",
+            )
         }
         if (samples.size <= MAX_AUDIO_SAMPLES) return samples
         if (BuildConfig.DEBUG) {
@@ -204,22 +272,42 @@ class FastConformerEngine @Inject constructor(
 
     /**
      * `availMem` includes reclaimable page cache, so it is the closest practical
-     * estimate of what the native allocator can get. The graph itself plus the
-     * inference arena needs roughly the file size again, plus headroom for the
-     * preprocessor and decoder buffers.
+     * estimate of what the native allocator can get. The budget scales with the
+     * real model size and leaves room for the shortest chunk.
      */
-    private fun requireMemoryFor(modelFile: File) {
-        val manager = context.getSystemService(ActivityManager::class.java) ?: return
-        val info = ActivityManager.MemoryInfo()
-        if (!runCatching { manager.getMemoryInfo(info) }.isSuccess) return
-
-        val required = modelFile.length() + MEMORY_HEADROOM_BYTES
-        if (info.lowMemory || info.availMem < required) {
-            throw IllegalStateException(
-                "Insufficient memory to load the model: need ~${required / MIB}MB, " +
-                    "available ${info.availMem / MIB}MB",
+    private fun ensureMemoryForInference() {
+        val memory = memorySnapshot() ?: return
+        val modelBytes = loadedModelBytes.takeIf { it > 0L }
+            ?: AsrMemoryBudget.DEFAULT_MODEL_BYTES
+        if (!AsrMemoryBudget.canRun(memory.availMem, modelBytes)) {
+            throw AsrFailureException(
+                AsrFailureKind.MEMORY,
+                "Insufficient memory for inference: need " +
+                    "~${AsrMemoryBudget.runBudgetBytes(modelBytes) / MIB}MB, " +
+                    "available ${memory.availMem / MIB}MB",
             )
         }
+    }
+
+    /** Longest single inference window that fits the current free memory. */
+    private fun currentChunkSamples(): Int {
+        val modelBytes = loadedModelBytes.takeIf { it > 0L }
+            ?: AsrMemoryBudget.DEFAULT_MODEL_BYTES
+        val memory = memorySnapshot() ?: return MAX_AUDIO_SAMPLES
+        return SAMPLE_RATE * AsrMemoryBudget.maxAudioSeconds(memory.availMem, modelBytes)
+    }
+
+    private data class MemorySnapshot(
+        val availMem: Long,
+        val totalMem: Long,
+        val lowMemory: Boolean,
+    )
+
+    private fun memorySnapshot(): MemorySnapshot? {
+        val manager = context.getSystemService(ActivityManager::class.java) ?: return null
+        val info = ActivityManager.MemoryInfo()
+        if (!runCatching { manager.getMemoryInfo(info) }.isSuccess) return null
+        return MemorySnapshot(info.availMem, info.totalMem, info.lowMemory)
     }
 
     private fun releaseLocked() {
@@ -227,6 +315,7 @@ class FastConformerEngine @Inject constructor(
         session = null
         decoder = null
         loadedKey = null
+        loadedModelBytes = 0L
     }
 
     private companion object {
@@ -237,13 +326,12 @@ class FastConformerEngine @Inject constructor(
         const val DEFAULT_LENGTH_INPUT = "length"
 
         const val SAMPLE_RATE = 16_000
-        const val MAX_AUDIO_SECONDS = 15
+        const val MAX_AUDIO_SECONDS = AsrMemoryBudget.MAX_AUDIO_SECONDS
         const val MAX_AUDIO_SAMPLES = SAMPLE_RATE * MAX_AUDIO_SECONDS
 
         /** ~250 ms; shorter than this is an accidental tap, not a recitation. */
         const val MIN_AUDIO_SAMPLES = SAMPLE_RATE / 4
 
-        const val MEMORY_HEADROOM_BYTES = 192L * 1024L * 1024L
         const val MIB = 1024L * 1024L
     }
 }
